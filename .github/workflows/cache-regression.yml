@@ -1,0 +1,63 @@
+name: LLMS Forge cache regression
+on:
+  push:
+    branches:
+      - ci/anonymous-public-cache
+permissions:
+  contents: read
+jobs:
+  php:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.1', '8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, mbstring, json
+          coverage: none
+      - name: PHP syntax checks
+        run: find core assets _build tests -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Demonstrate original router fails the new regression test
+        shell: bash
+        run: |
+          set -eu
+          git worktree add --detach "$RUNNER_TEMP/llms-baseline" 4f84064584beccb3b2aca92bd55b0b4f6658226f
+          cp tests/router.php "$RUNNER_TEMP/llms-baseline/tests/router.php"
+          if (cd "$RUNNER_TEMP/llms-baseline" && php tests/router.php) > "$RUNNER_TEMP/llms-before.log" 2>&1; then
+            echo "Regression was not detected on the original router"
+            exit 1
+          fi
+          grep -F 'Unexpected shared cache read' "$RUNNER_TEMP/llms-before.log"
+      - name: All six PHP tests with patched router
+        run: |
+          set -eu
+          for test in renderer manager documents html visits router; do
+            php "tests/$test.php"
+          done
+  interface:
+    name: Browser interface tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Playwright
+        run: npm install --no-save --no-package-lock playwright
+      - name: Run existing interface tests
+        shell: bash
+        run: |
+          set -eu
+          if command -v google-chrome >/dev/null; then
+            LLMS_BROWSER="$(command -v google-chrome)" node tests/interface.cjs
+          else
+            npx playwright install --with-deps chromium
+            node tests/interface.cjs
+          fi
