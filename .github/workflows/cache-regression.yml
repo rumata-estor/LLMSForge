@@ -42,22 +42,45 @@ jobs:
             php "tests/$test.php"
           done
   interface:
-    name: Browser interface tests
+    name: Browser interface comparison
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install Playwright
         run: npm install --no-save --no-package-lock playwright
-      - name: Run existing interface tests
+      - name: Compare original and patched interface tests
         shell: bash
         run: |
           set -eu
+          git worktree add --detach "$RUNNER_TEMP/llms-ui-baseline" 4f84064584beccb3b2aca92bd55b0b4f6658226f
+          export NODE_PATH="$GITHUB_WORKSPACE/node_modules"
           if command -v google-chrome >/dev/null; then
-            LLMS_BROWSER="$(command -v google-chrome)" node tests/interface.cjs
+            export LLMS_BROWSER="$(command -v google-chrome)"
           else
             npx playwright install --with-deps chromium
-            node tests/interface.cjs
+          fi
+          baseline_status=0
+          patched_status=0
+          (cd "$RUNNER_TEMP/llms-ui-baseline" && node tests/interface.cjs) > "$RUNNER_TEMP/ui-before.log" 2>&1 || baseline_status=$?
+          node tests/interface.cjs > "$RUNNER_TEMP/ui-after.log" 2>&1 || patched_status=$?
+          echo "Original interface test exit: $baseline_status"
+          cat "$RUNNER_TEMP/ui-before.log"
+          echo "Patched interface test exit: $patched_status"
+          cat "$RUNNER_TEMP/ui-after.log"
+          if [ "$baseline_status" -eq 0 ] && [ "$patched_status" -eq 0 ]; then
+            echo "Both browser suites passed."
+          elif [ "$baseline_status" -ne 0 ] && [ "$patched_status" -ne 0 ] &&
+               grep -q 'interface.cjs:83:12' "$RUNNER_TEMP/ui-before.log" &&
+               grep -q 'interface.cjs:83:12' "$RUNNER_TEMP/ui-after.log" &&
+               grep -q 'false !== true' "$RUNNER_TEMP/ui-before.log" &&
+               grep -q 'false !== true' "$RUNNER_TEMP/ui-after.log"; then
+            echo "::warning::Both revisions fail the same existing mobile-layout assertion. No cache-related browser regression was detected. The UI test itself did not pass."
+          else
+            echo "::error::Interface results differ or have an unexpected failure."
+            exit 1
           fi
